@@ -397,6 +397,12 @@ func TestServerWebsocketTunnel_HotReloadRevokesRemovedKeyOnly(t *testing.T) {
 }
 
 func TestServerWebsocketTunnel_ServerStopClosesConnections(t *testing.T) {
+	t.Run("immediate", func(t *testing.T) { testTunnelServerStop(t, 0) })
+	t.Run("graceful", func(t *testing.T) { testTunnelServerStop(t, 2) })
+}
+
+func testTunnelServerStop(t *testing.T, timeoutSeconds int) {
+	t.Helper()
 	ln, errListen := net.Listen("tcp", "127.0.0.1:0")
 	if errListen != nil {
 		t.Fatalf("net.Listen error = %v", errListen)
@@ -407,8 +413,9 @@ func TestServerWebsocketTunnel_ServerStopClosesConnections(t *testing.T) {
 	}
 
 	cfg := &config.Config{
-		Host: "127.0.0.1",
-		Port: port,
+		Host:                   "127.0.0.1",
+		Port:                   port,
+		ShutdownTimeoutSeconds: timeoutSeconds,
 		SDKConfig: config.SDKConfig{
 			APIKeys: []string{"stop-key"},
 		},
@@ -442,8 +449,9 @@ func TestServerWebsocketTunnel_ServerStopClosesConnections(t *testing.T) {
 		t.Fatalf("apiSrv.Stop error = %v", errStop)
 	}
 
-	if _, _, errRead := readServerTunnelTestMessage(cli); errRead == nil {
-		t.Fatal("expected tunnel websocket to close on Server.Stop()")
+	_, _, errRead := readServerTunnelTestMessage(cli)
+	if !websocket.IsCloseError(errRead, websocket.CloseGoingAway) {
+		t.Fatalf("tunnel shutdown = %v, want going away (1001)", errRead)
 	}
 	<-serveDone
 }

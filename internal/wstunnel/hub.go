@@ -1,6 +1,7 @@
 package wstunnel
 
 import (
+	"context"
 	"net/http"
 	"sort"
 	"strings"
@@ -81,6 +82,7 @@ type Hub struct {
 	pingInterval         time.Duration
 	stopCh               chan struct{}
 	stopOnce             sync.Once
+	peersClosed          chan struct{}
 	upgrader             websocket.Upgrader
 
 	testForceClose                <-chan time.Time
@@ -229,7 +231,27 @@ func (h *Hub) Close() {
 		for _, p := range evicted {
 			p.close(websocket.CloseGoingAway, "server shutting down", false)
 		}
+		h.peersClosed = make(chan struct{})
+		go func() {
+			for _, p := range evicted {
+				<-p.done
+			}
+			close(h.peersClosed)
+		}()
 	})
+}
+
+// CloseAndWait gives each tunnel writer a chance to send its close frame
+// before the server reclaims the underlying sockets.
+func (h *Hub) CloseAndWait(ctx context.Context) {
+	if h == nil {
+		return
+	}
+	h.Close()
+	select {
+	case <-h.peersClosed:
+	case <-ctx.Done():
+	}
 }
 
 func (h *Hub) reserveUUID(apiKey, uuid string) (*uuidReservation, int) {

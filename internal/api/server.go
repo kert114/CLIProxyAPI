@@ -554,6 +554,7 @@ func (s *Server) Drain(ctx context.Context) error {
 	if s.server != nil {
 		errShutdown = s.server.Shutdown(ctx)
 	}
+	s.tunnelHub.CloseAndWait(ctx)
 	if stopInterrupt() {
 		// Also includes sockets still sniffing and connections transferred
 		// to WebSocket or RESP handlers outside http.Server's ownership.
@@ -575,9 +576,6 @@ func (s *Server) Drain(ctx context.Context) error {
 	}
 	if s.codexLiveHandler != nil {
 		s.codexLiveHandler.Close()
-	}
-	if s.tunnelHub != nil {
-		s.tunnelHub.Close()
 	}
 	if errShutdown != nil {
 		return fmt.Errorf("failed to shutdown HTTP server: %w", errShutdown)
