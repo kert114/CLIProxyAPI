@@ -7,7 +7,8 @@ Go 1.26+ proxy server providing OpenAI/Gemini/Claude/Codex compatible APIs with 
 - This repository rule overrides general model-routing guidance in personal instructions and skills.
 
 ## Repository
-- GitHub: https://github.com/router-for-me/CLIProxyAPI
+- Personal fork (push here): https://github.com/kert114/CLIProxyAPI
+- Open-source upstream (fetch updates here): https://github.com/router-for-me/CLIProxyAPI
 
 ## Commands
 ```bash
@@ -21,6 +22,10 @@ go build -o test-output ./cmd/server && rm test-output # Verify compile (REQUIRE
 - Common flags: `--config <path>`, `--tui`, `--standalone`, `--local-model`, `--no-browser`, `--oauth-callback-port <port>`
 
 ## Git
+Kert authorizes the agent maintaining this fork to push maintenance branches to
+`kert114/CLIProxyAPI` and merge its verified pull requests into `main` without
+asking again. Use a merge commit for upstream syncs to preserve both histories.
+
 When a task changes files in this repository, land them on `main` before you stop:
 1. Commit the change. Leave secrets, credentials, and local config out of the commit.
 2. Push a branch and open a pull request into `main`.
