@@ -45,7 +45,6 @@ AGENTS.override.md
 .claude/*
 .claude
 .gemini/*
-.serena/*
 .agent/*
 .agents
 .pi
