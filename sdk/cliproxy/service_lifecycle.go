@@ -111,6 +111,7 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 
 	if !homeEnabled {
+		s.startCopilotCatalogRefresh(ctx)
 		tokenResult, err := s.tokenProvider.Load(ctx, cfg)
 		if err != nil && !errors.Is(err, context.Canceled) {
 			return err
@@ -452,11 +453,6 @@ func (s *Service) shutdownWithBudget(ctx context.Context, budget time.Duration, 
 	state := s.shutdownState.Load()
 	initiator := false
 	if state == nil {
-		if fromRun && budget <= 0 {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
-			defer cancel()
-		}
 		state = &serviceShutdown{budget: budget, ctx: ctx}
 		initiator = s.shutdownState.CompareAndSwap(nil, state)
 		if !initiator {
@@ -464,9 +460,12 @@ func (s *Service) shutdownWithBudget(ctx context.Context, budget time.Duration, 
 		}
 	}
 	if state.budget <= 0 {
-		var err error
-		state.once.Do(func() { err = s.shutdownResources(state.ctx, true) })
-		return err
+		if fromRun {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+		}
+		return s.shutdownImmediately(ctx, state)
 	}
 
 	state.once.Do(func() {
@@ -507,7 +506,10 @@ func (s *Service) shutdownWithBudget(ctx context.Context, budget time.Duration, 
 			}
 			// Leave the relay and request dependencies alive until HTTP has drained.
 			profile := <-profileDone
-			state.result.err = errors.Join(errDrain, profile.err, s.shutdownResources(drainCtx, false))
+			// A caller can stop waiting, but teardown must let rotated credentials
+			// finish saving before it releases the service's resources.
+			refreshErr := s.coreManager.StopAutoRefreshContext(context.WithoutCancel(drainCtx))
+			state.result.err = errors.Join(errDrain, profile.err, refreshErr, s.shutdownResources(drainCtx, false))
 			if profile.panicValue != nil {
 				panic(profile.panicValue)
 			}
@@ -545,6 +547,28 @@ func (s *Service) shutdownWithBudget(ctx context.Context, budget time.Duration, 
 	}
 }
 
+func (s *Service) shutdownImmediately(ctx context.Context, state *serviceShutdown) error {
+	var refreshErr error
+	if s.coreManager != nil {
+		s.shutdownRefreshWaiters.Add(1)
+		refreshErr = s.coreManager.StopAutoRefreshContext(ctx)
+		waiters := s.shutdownRefreshWaiters.Add(-1)
+		if refreshErr != nil {
+			log.Errorf("failed to stop auth auto-refresh: %v", refreshErr)
+			if waiters > 0 || !s.shutdownCleanupStarted.CompareAndSwap(false, true) {
+				return refreshErr
+			}
+		}
+	}
+
+	var shutdownErr error
+	state.once.Do(func() {
+		s.shutdownCleanupStarted.Store(true)
+		shutdownErr = s.shutdownResources(ctx, true)
+	})
+	return errors.Join(refreshErr, shutdownErr)
+}
+
 func (s *Service) shutdownResources(ctx context.Context, stopAPI bool) error {
 	var shutdownErr error
 
@@ -553,6 +577,17 @@ func (s *Service) shutdownResources(ctx context.Context, stopAPI bool) error {
 	s.homeMu.Unlock()
 	if runCancel != nil {
 		runCancel()
+	}
+	s.cfgMu.RLock()
+	catalogs := s.copilotCatalogs
+	s.cfgMu.RUnlock()
+	if catalogs != nil {
+		catalogs.cancel()
+		select {
+		case <-catalogs.done:
+		case <-ctx.Done():
+			shutdownErr = ctx.Err()
+		}
 	}
 
 	s.homeLifecycleMu.Lock()
@@ -601,21 +636,16 @@ func (s *Service) shutdownResources(ctx context.Context, stopAPI bool) error {
 	}
 	s.homeLifecycleMu.Unlock()
 
-	// legacy refresh loop removed; only stopping core auth manager below
-
 	s.cfgMu.RLock()
 	watcherCancel := s.watcherCancel
 	s.cfgMu.RUnlock()
 	if watcherCancel != nil {
 		watcherCancel()
 	}
-	if s.coreManager != nil {
-		s.coreManager.StopAutoRefresh()
-	}
 	if watcher := s.currentWatcher(); watcher != nil {
 		if err := watcher.Stop(); err != nil {
 			log.Errorf("failed to stop file watcher: %v", err)
-			shutdownErr = err
+			shutdownErr = errors.Join(shutdownErr, err)
 		}
 	}
 	if s.wsGateway != nil {
@@ -692,6 +722,7 @@ func (s *Service) shutdownResources(ctx context.Context, stopAPI bool) error {
 		}
 	}
 
+	s.shutdownAntigravitySnapshotTracking()
 	helps.RetireProxyPoolPublisher(s.proxyPoolPublisher)
 	usage.StopDefault()
 	return shutdownErr
@@ -731,4 +762,13 @@ func (s *Service) startModelCatalogUpdaters(ctx context.Context) {
 		proxyURL = cfg.ProxyURL
 	}
 	executor.StartXAIVersionUpdater(ctx, proxyURL)
+	sdkAuth.StartAntigravityVersionUpdaterWithProxyProvider(ctx, s.antigravityVersionProxyURL)
+}
+
+func (s *Service) antigravityVersionProxyURL() string {
+	cfg := s.currentConfig()
+	if cfg == nil {
+		return ""
+	}
+	return cfg.ProxyURL
 }

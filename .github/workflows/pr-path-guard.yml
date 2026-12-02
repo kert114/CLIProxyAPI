@@ -6,6 +6,10 @@ on:
       - opened
       - synchronize
       - reopened
+      - edited
+
+permissions:
+  contents: read
 
 jobs:
   ensure-no-translator-changes:
@@ -13,16 +17,65 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
-      - name: Detect internal/translator changes
-        id: changed-files
-        uses: tj-actions/changed-files@v45
-        with:
-          files: |
-            internal/translator/**
-      - name: Fail when restricted paths change
-        if: steps.changed-files.outputs.any_changed == 'true'
+      - name: Verify internal/translator changes
+        shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # Inspect PR objects without checking them out or running project code.
+          git fetch --no-tags --no-recurse-submodules origin "refs/pull/$PR_NUMBER/head"
+          fetched_head=$(git rev-parse --verify FETCH_HEAD)
+          if [[ "$fetched_head" != "$PR_HEAD_SHA" ]]; then
+            echo "::error::PR head changed while fetching. Check the current PR head."
+            exit 1
+          fi
+
+          if ! merge_base=$(git merge-base --all "$PR_BASE_SHA" "$PR_HEAD_SHA") ||
+            [[ ! "$merge_base" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Could not establish a unique PR merge base."
+            exit 1
+          fi
+          changed_paths=$(git diff --name-only --no-renames "$merge_base" "$PR_HEAD_SHA" -- internal/translator)
+          if [[ -z "$changed_paths" ]]; then
+            exit 0
+          fi
+
+          if [[ "$GITHUB_REPOSITORY" == "kert114/CLIProxyAPI" ]]; then
+            upstream=router-for-me/CLIProxyAPI
+            translator_path="$PR_HEAD_SHA:internal/translator"
+            if [[ "$(git cat-file -t "$translator_path" 2>/dev/null)" != tree ]]; then
+              echo "::error::The PR head must retain internal/translator as a directory."
+              exit 1
+            fi
+            head_tree=$(git rev-parse --verify "$translator_path")
+
+            # Keep tags from the trusted upstream separate from all fork refs.
+            git fetch --no-tags --no-recurse-submodules "https://github.com/$upstream.git" \
+              'refs/tags/v*:refs/upstream-release-tags/v*'
+            # A tag already in the base cannot justify rewriting translators in a later PR.
+            reachable_tags=$(git for-each-ref --merged="$PR_HEAD_SHA" --no-merged="$PR_BASE_SHA" --sort=-version:refname \
+              --format='%(refname)' refs/upstream-release-tags/)
+            while IFS= read -r ref; do
+              tag=${ref#refs/upstream-release-tags/}
+              [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+              if ! release_tree=$(git rev-parse --verify "$ref^{commit}:internal/translator" 2>/dev/null) ||
+                [[ "$release_tree" != "$head_tree" ]]; then
+                continue
+              fi
+              if published_tag=$(gh api "repos/$upstream/releases/tags/$tag" \
+                --jq 'select(.draft == false and .prerelease == false and .published_at != null) | .tag_name') &&
+                [[ "$published_tag" == "$tag" ]]; then
+                echo "Verified internal/translator against upstream release $tag."
+                exit 0
+              fi
+            done <<< "$reachable_tags"
+          fi
+
           echo "Changes under internal/translator are not allowed in pull requests."
           echo "You need to create an issue for our maintenance team to make the necessary changes."
           exit 1
