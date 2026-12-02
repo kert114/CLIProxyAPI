@@ -23,14 +23,6 @@ jobs:
             const prNumber = context.payload.pull_request.number;
             const { owner, repo } = context.repo;
 
-            const { base, head } = context.payload.pull_request;
-            if (owner === "kert114" && repo === "CLIProxyAPI" && base.ref === "main" &&
-                head.repo?.full_name === "kert114/CLIProxyAPI" &&
-                head.sha === "6359900e16b4a177bfbb1b6c5f6f72c92a04a82e") {
-              core.info("Owner approved this exact maintenance instructions commit.");
-              return;
-            }
-
             const files = await github.paginate(github.rest.pulls.listFiles, {
               owner,
               repo,
