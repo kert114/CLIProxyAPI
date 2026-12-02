@@ -3377,6 +3377,16 @@ func TestAntigravityAICodeCrossAliasCreditsFilterE2E(t *testing.T) {
 	}
 }
 
+// The quota probe runs independently of the generation request.
+func waitForFallbackQuotaProbe(t *testing.T, auth *cliproxyauth.Auth) {
+	t.Helper()
+	value, ok := antigravityCreditsHintRefreshByID.Load(antigravityCreditsRefreshKey(auth))
+	if !ok {
+		t.Fatal("expected a background quota probe")
+	}
+	waitForAntigravityCreditsRefresh(t, value.(*antigravityCreditsHintRefreshState))
+}
+
 func TestAntigravity403FallbackHonorsAICodeEnabledCreditsFilterE2E(t *testing.T) {
 	resetAntigravityAICodeCaches()
 	t.Cleanup(resetAntigravityAICodeCaches)
@@ -3471,6 +3481,7 @@ func TestAntigravity403FallbackHonorsAICodeEnabledCreditsFilterE2E(t *testing.T)
 	if !errors.As(errExec, &refusal) || refusal.StatusCode() != http.StatusForbidden || errExec.Error() != denial {
 		t.Errorf("first Execute() error = %v, want original 403 denial", errExec)
 	}
+	waitForFallbackQuotaProbe(t, auth)
 	if totalCalls.Load() != 3 || v1AlphaCalls.Load() != 1 || v1InternalCalls.Load() != 0 {
 		t.Errorf("calls total=%d v1alpha=%d v1internal=%d, want 3/1/0 (token, quota, denial)", totalCalls.Load(), v1AlphaCalls.Load(), v1InternalCalls.Load())
 	}
@@ -3592,6 +3603,7 @@ func TestAntigravity403FallbackHonorsOverrideAICodeEnabledCreditsEmptyE2E(t *tes
 	if !errors.As(errExec, &refusal) || refusal.StatusCode() != http.StatusForbidden || errExec.Error() != denial {
 		t.Errorf("first Execute() error = %v, want original 403 denial", errExec)
 	}
+	waitForFallbackQuotaProbe(t, auth)
 	if totalCalls.Load() != 3 || v1AlphaCalls.Load() != 1 || v1InternalCalls.Load() != 0 {
 		t.Errorf("calls total=%d v1alpha=%d v1internal=%d, want 3/1/0 (token, quota, denial)", totalCalls.Load(), v1AlphaCalls.Load(), v1InternalCalls.Load())
 	}
@@ -3719,6 +3731,7 @@ func TestAntigravity403FallbackHonorsFilterAICodeEnabledCreditsIndexZeroE2E(t *t
 	if !errors.As(errExec, &refusal) || refusal.StatusCode() != http.StatusForbidden || errExec.Error() != denial {
 		t.Errorf("first Execute() error = %v, want original 403 denial", errExec)
 	}
+	waitForFallbackQuotaProbe(t, auth)
 	if totalCalls.Load() != 3 || v1AlphaCalls.Load() != 1 || v1InternalCalls.Load() != 0 {
 		t.Errorf("calls total=%d v1alpha=%d v1internal=%d, want 3/1/0 (token, quota, denial)", totalCalls.Load(), v1AlphaCalls.Load(), v1InternalCalls.Load())
 	}
@@ -4007,6 +4020,7 @@ func TestAntigravity403FallbackPreservesConditionalExistPaidCreditsSuppressionE2
 	if !errors.As(errExec, &refusal) || refusal.StatusCode() != http.StatusForbidden || errExec.Error() != denial {
 		t.Errorf("first Execute() error = %v, want original 403 denial", errExec)
 	}
+	waitForFallbackQuotaProbe(t, auth)
 	if totalCalls.Load() != 3 || v1AlphaCalls.Load() != 1 || v1InternalCalls.Load() != 0 {
 		t.Errorf("calls total=%d v1alpha=%d v1internal=%d, want 3/1/0 (token, quota, denial)", totalCalls.Load(), v1AlphaCalls.Load(), v1InternalCalls.Load())
 	}
