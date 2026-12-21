@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
@@ -177,6 +178,97 @@ func TestCISnapshotInvalid(t *testing.T) {
 				t.Fatal(err)
 			}
 			requireCIUnavailable(t, s)
+		})
+	}
+}
+
+func TestCISnapshotSpendTrend(t *testing.T) {
+	s, path := ciServer(t)
+	const day = `{"date":"2026-12-20","total":4.53,"blacksmith":3.90,"github_hosted":0.63,"product_branch":1.10,"product_prs":3,"maintenance_prs":12}`
+	const unknown = `{"date":"2026-12-21","total":null,"blacksmith":null,"github_hosted":null,"product_branch":null,"product_prs":null,"maintenance_prs":null}`
+	const days = `[` + day + "," + unknown + `]`
+	const platform = `{"name":"ai-brain-platform","days":` + days + `}`
+	const pipelines = `{"name":"ai-brain-pipelines","days":` + days + `}`
+	const trend = `{"generated_at":"2026-12-21T11:30:00Z","price_basis":"list","start":"2026-12-20","end":"2026-12-21","partial_date":"2026-12-21","repos":[` + platform + "," + pipelines + `]}`
+	check := func(t *testing.T, input, want string) {
+		t.Helper()
+		data := strings.TrimSuffix(ciFixture, "}") + `,"spend_trend":` + input + "}"
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		w := ciRequest(s, ciRoute, "127.0.0.1:1234", "test-password")
+		got := ojson.Parse(w.Body.String())
+		if w.Code != 200 || got.Get("runs.0.id").Int() != 42 || got.Get("spend_trend").Raw != want {
+			t.Fatalf("status=%d body=%.800s", w.Code, w.Body)
+		}
+	}
+	check(t, trend, trend)
+	t.Run("no partial period", func(t *testing.T) {
+		input := strings.Replace(trend, `"partial_date":"2026-12-21"`, `"partial_date":null`, 1)
+		check(t, input, input)
+	})
+	withOffset := strings.Replace(trend, "00Z", "00.123+23:59", 1)
+	check(t, withOffset, withOffset)
+	check(t, "null", "null")
+	end := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	for _, count := range []int{400, 401} {
+		start := end.AddDate(0, 0, 1-count)
+		rows := make([]string, count)
+		for i := range rows {
+			rows[i] = strings.Replace(unknown, "2026-12-21", start.AddDate(0, 0, i).Format(time.DateOnly), 1)
+		}
+		input := strings.Replace(trend, "2026-12-20", start.Format(time.DateOnly), 1)
+		input = strings.ReplaceAll(input, days, "["+strings.Join(rows, ",")+"]")
+		want := input
+		if count > 400 {
+			want = "null"
+		}
+		check(t, input, want)
+	}
+	for name, tc := range map[string][2]string{
+		"missing repo":         {"," + pipelines, ""},
+		"non-array days":       {days, "{}"},
+		"non-array repos":      {"[" + platform + "," + pipelines + "]", "{}"},
+		"quoted count":         {`"product_prs":3`, `"product_prs":"3"`},
+		"negative underflow":   {"4.53", "-1e-999"},
+		"duplicate trend":      {trend, trend + `,"spend_trend":null`},
+		"wrong type":           {trend, "[]"},
+		"extra trend key":      {`"start":`, `"private":1,"start":`},
+		"extra repo key":       {`"days":`, `"private":1,"days":`},
+		"extra day key":        {`"total":`, `"private":1,"total":`},
+		"duplicate key":        {`"total":`, `"total":1,"total":`},
+		"missing key":          {`,"maintenance_prs":null`, ""},
+		"timestamp":            {"11:30:00Z", "invalid"},
+		"invalid offset":       {"00Z", "00+24:60"},
+		"offset hour":          {"00Z", "00-24:00"},
+		"offset minute":        {"00Z", "00+00:60"},
+		"long timestamp":       {"00Z", "00." + strings.Repeat("1", 20) + "Z"},
+		"comma fraction":       {"00Z", "00,5Z"},
+		"short hour":           {"T11:", "T1:"},
+		"before start":         {`"partial_date":"2026-12-21"`, `"partial_date":"2026-12-19"`},
+		"after end":            {`"partial_date":"2026-12-21"`, `"partial_date":"2026-12-22"`},
+		"price basis":          {"list", "discount"},
+		"invalid start":        {"2026-12-20", "2026-02-30"},
+		"invalid end":          {"2026-12-21", "2026-12-1"},
+		"invalid partial date": {`"partial_date":"2026-12-21"`, `"partial_date":"today"`},
+		"reversed range":       {"2026-12-20", "2026-12-22"},
+		"unknown repo":         {"ai-brain-pipelines", "other"},
+		"duplicate repo":       {pipelines, platform},
+		"repo order":           {platform + "," + pipelines, pipelines + "," + platform},
+		"too many repos":       {pipelines, strings.Repeat(pipelines+",", 3) + pipelines},
+		"missing day":          {days, "[" + day + "]"},
+		"extra day":            {days, "[" + day + "," + unknown + "," + unknown + "]"},
+		"day order":            {days, "[" + unknown + "," + day + "]"},
+		"wrong date":           {days, strings.Replace(days, "2026-12-20", "2026-12-19", 1)},
+		"negative money":       {"4.53", "-1"},
+		"overflow":             {"3.90", "1e999"},
+		"quoted money":         {"0.63", `"0.63"`},
+		"boolean money":        {"1.10", "false"},
+		"fractional count":     {`"product_prs":3`, `"product_prs":3.1`},
+		"negative count":       {`"maintenance_prs":12`, `"maintenance_prs":-1`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			check(t, strings.Replace(trend, tc[0], tc[1], 1), "null")
 		})
 	}
 }
