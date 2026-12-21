@@ -203,6 +203,12 @@ func TestCISnapshotSpendTrend(t *testing.T) {
 		}
 	}
 	check(t, trend, trend)
+	t.Run("no partial period", func(t *testing.T) {
+		input := strings.Replace(trend, `"partial_date":"2026-12-21"`, `"partial_date":null`, 1)
+		check(t, input, input)
+	})
+	withOffset := strings.Replace(trend, "00Z", "00.123+23:59", 1)
+	check(t, withOffset, withOffset)
 	check(t, "null", "null")
 	end := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
 	for _, count := range []int{400, 401} {
@@ -233,6 +239,14 @@ func TestCISnapshotSpendTrend(t *testing.T) {
 		"duplicate key":        {`"total":`, `"total":1,"total":`},
 		"missing key":          {`,"maintenance_prs":null`, ""},
 		"timestamp":            {"11:30:00Z", "invalid"},
+		"invalid offset":       {"00Z", "00+24:60"},
+		"offset hour":          {"00Z", "00-24:00"},
+		"offset minute":        {"00Z", "00+00:60"},
+		"long timestamp":       {"00Z", "00." + strings.Repeat("1", 20) + "Z"},
+		"comma fraction":       {"00Z", "00,5Z"},
+		"short hour":           {"T11:", "T1:"},
+		"before start":         {`"partial_date":"2026-12-21"`, `"partial_date":"2026-12-19"`},
+		"after end":            {`"partial_date":"2026-12-21"`, `"partial_date":"2026-12-22"`},
 		"price basis":          {"list", "discount"},
 		"invalid start":        {"2026-12-20", "2026-02-30"},
 		"invalid end":          {"2026-12-21", "2026-12-1"},

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -166,9 +167,16 @@ func exactCIKeys(obj ojson.Result, keys ...string) bool {
 	return true
 }
 
+// time.Parse also accepts single-digit hours, comma fractions and out-of-range offsets.
+var ciSpendTimestamp = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
+
 func validCISpendTrend(trend ojson.Result) bool {
 	if !exactCIKeys(trend, "generated_at", "price_basis", "start", "end", "partial_date", "repos") ||
-		!validCIField("generated_at", trend.Get("generated_at")) || trend.Get("price_basis").String() != "list" {
+		trend.Get("price_basis").String() != "list" {
+		return false
+	}
+	generated := trend.Get("generated_at")
+	if len(generated.Str) > 40 || !ciSpendTimestamp.MatchString(generated.Str) || !validCIField("generated_at", generated) {
 		return false
 	}
 	start, err := time.Parse(time.DateOnly, trend.Get("start").String())
@@ -179,8 +187,11 @@ func validCISpendTrend(trend ojson.Result) bool {
 	if err != nil || end.Before(start) || end.After(start.AddDate(0, 0, 399)) {
 		return false
 	}
-	if _, err := time.Parse(time.DateOnly, trend.Get("partial_date").String()); err != nil {
-		return false
+	if partial := trend.Get("partial_date"); partial.Type != ojson.Null {
+		date, err := time.Parse(time.DateOnly, partial.String())
+		if err != nil || date.Before(start) || date.After(end) {
+			return false
+		}
 	}
 
 	names := [...]string{"ai-brain-platform", "ai-brain-pipelines"}
