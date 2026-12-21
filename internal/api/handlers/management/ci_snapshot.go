@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -92,6 +94,26 @@ func projectCISnapshot(src ojson.Result) []byte {
 			return nil
 		}
 	}
+	var trend ojson.Result
+	src.ForEach(func(key, value ojson.Result) bool {
+		if key.String() == "spend_trend" {
+			if trend.Exists() {
+				trend = ojson.Parse("null")
+				return false
+			}
+			trend = value
+		}
+		return true
+	})
+	if trend.Exists() {
+		raw := "null"
+		if validCISpendTrend(trend) {
+			raw = trend.Raw
+		}
+		if doc.SetRaw("spend_trend", raw) != nil {
+			return nil
+		}
+	}
 	return doc.Bytes()
 }
 
@@ -120,6 +142,106 @@ func validCIField(key string, value ojson.Result) bool {
 		return valid
 	})
 	return valid
+}
+
+// Require every key and count members separately so duplicate keys cannot
+// carry unchecked values through the raw JSON projection.
+func exactCIKeys(obj ojson.Result, keys ...string) bool {
+	if !obj.IsObject() {
+		return false
+	}
+	n := 0
+	obj.ForEach(func(_, _ ojson.Result) bool {
+		n++
+		return n <= len(keys)
+	})
+	if n != len(keys) {
+		return false
+	}
+	for _, key := range keys {
+		if !obj.Get(key).Exists() {
+			return false
+		}
+	}
+	return true
+}
+
+func validCISpendTrend(trend ojson.Result) bool {
+	if !exactCIKeys(trend, "generated_at", "price_basis", "start", "end", "partial_date", "repos") ||
+		!validCIField("generated_at", trend.Get("generated_at")) || trend.Get("price_basis").String() != "list" {
+		return false
+	}
+	start, err := time.Parse(time.DateOnly, trend.Get("start").String())
+	if err != nil {
+		return false
+	}
+	end, err := time.Parse(time.DateOnly, trend.Get("end").String())
+	if err != nil || end.Before(start) || end.After(start.AddDate(0, 0, 399)) {
+		return false
+	}
+	if _, err := time.Parse(time.DateOnly, trend.Get("partial_date").String()); err != nil {
+		return false
+	}
+
+	names := [...]string{"ai-brain-platform", "ai-brain-pipelines"}
+	repos := trend.Get("repos")
+	if !repos.IsArray() {
+		return false
+	}
+	n := 0
+	valid := true
+	repos.ForEach(func(_, repo ojson.Result) bool {
+		valid = n < len(names) && exactCIKeys(repo, "name", "days") &&
+			repo.Get("name").String() == names[n] && validCISpendDays(repo.Get("days"), start, end)
+		n++
+		return valid
+	})
+	return valid && n == len(names)
+}
+
+func validCISpendDays(days ojson.Result, start, end time.Time) bool {
+	if !days.IsArray() {
+		return false
+	}
+	next := start
+	valid := true
+	days.ForEach(func(_, day ojson.Result) bool {
+		valid = !next.After(end) && validCISpendDay(day, next)
+		next = next.AddDate(0, 0, 1)
+		return valid
+	})
+	return valid && next.After(end)
+}
+
+func validCISpendDay(day ojson.Result, date time.Time) bool {
+	fields := []string{"date", "total", "blacksmith", "github_hosted", "product_branch", "product_prs", "maintenance_prs"}
+	if !exactCIKeys(day, fields...) || day.Get("date").String() != date.Format(time.DateOnly) {
+		return false
+	}
+	for _, key := range fields[1:] {
+		value := day.Get(key)
+		if value.Type == ojson.Null {
+			continue
+		}
+		if value.Type != ojson.Number {
+			return false
+		}
+		// JSON syntax excludes NaN and infinity. Check overflow and reject
+		// negative mantissas even when they round to zero.
+		if _, err := strconv.ParseFloat(value.Raw, 64); err != nil {
+			return false
+		}
+		if strings.HasPrefix(value.Raw, "-") {
+			mantissa, _, _ := strings.Cut(strings.ToLower(value.Raw), "e")
+			if strings.ContainsAny(mantissa, "123456789") {
+				return false
+			}
+		}
+		if (key == "product_prs" || key == "maintenance_prs") && strings.ContainsAny(value.Raw, ".eE") {
+			return false
+		}
+	}
+	return true
 }
 
 func closeCISnapshot(c io.Closer) {
